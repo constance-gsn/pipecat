@@ -22,6 +22,7 @@ from pipecat.bus.messages import (
     BusJobUpdateMessage,
     BusJobUpdateUrgentMessage,
     BusMessage,
+    BusTTSSpeakMessage,
 )
 from pipecat.bus.ui.messages import (
     _UI_CANCEL_JOB_GROUP_BUS_EVENT_NAME,
@@ -84,14 +85,18 @@ class UIWorker(LLMContextWorker):
 
     - See the screen. The client streams accessibility snapshots; the latest is
       rendered as ``<ui_state>`` and, by default, injected into the LLM context
-      before every inference (``render_ui_state`` / ``visible_nodes``).
+      before every inference (``render_ui_state``).
     - React to UI events. Client events are dispatched to ``@ui_event(name)``
       handlers and, by default, appended to the context as ``<ui_event>``.
     - Drive the UI. ``send_command`` -- and the ``scroll_to`` / ``highlight`` /
       ``select_text`` / ``click`` / ``set_input_value`` helpers -- send commands
       the client applies to the live DOM.
     - Answer as a delegate. The built-in ``respond`` job runs one screen-grounded
-      LLM turn and completes when a ``@tool`` calls ``respond_to_job``.
+      LLM turn and completes when a ``@tool`` calls ``respond_to_job``. The worker
+      chooses delivery at that point: ``respond_to_job(answer)`` returns the answer
+      as data for the requester's voice LLM to phrase, while
+      ``respond_to_job(answer, tts_speak=True)`` speaks it verbatim via the
+      requester's TTS (publishing a ``BusTTSSpeakMessage``; no second LLM turn).
     - Surface long work. ``user_job_group`` / ``start_user_job_group`` fan work
       out to peer workers and forward progress to the client as cancellable
       job-group cards.
@@ -116,7 +121,7 @@ class UIWorker(LLMContextWorker):
 
             @tool
             async def answer(self, params, text: str):
-                await self.respond_to_job(speak=text)
+                await self.respond_to_job(text)
                 await params.result_callback(None)
 
         worker = MyUIWorker("ui", llm=OpenAILLMService(api_key="..."))
@@ -125,18 +130,12 @@ class UIWorker(LLMContextWorker):
     - Activation defaults to ``active=True`` (vs. ``False`` on the base
       workers), since a UIWorker is typically an always-on delegate; pass
       ``active=False`` for handoff cases.
-    - ``respond`` is single-flight: the handler is ``@job(name="respond",
-      sequential=True)`` and ``respond_with_llm`` spans the whole turn, so
-      requests run one at a time over the worker's single context.
+    - The built-in ``respond`` job is single-flight (``@job(..., sequential=True)``)
+      and spans the whole turn, so a worker processes one job at a time over its
+      single context.
     - With client ``trackViewport`` on (the default), off-screen nodes carry
       ``[offscreen]`` in ``<ui_state>``; ``scroll_to`` before acting on them.
     """
-
-    #: Job name of the built-in LLM ``respond`` handler. Requesters
-    #: dispatch with ``self.job(worker, name=UIWorker.DEFAULT_JOB_NAME,
-    #: payload={"query": ...})``. Kept in sync with the literal in the
-    #: ``@job(name="respond", ...)`` decorator below.
-    DEFAULT_JOB_NAME = "respond"
 
     def __init__(
         self,
@@ -183,8 +182,7 @@ class UIWorker(LLMContextWorker):
                 When True, history accumulates across jobs so the LLM can resolve
                 multi-turn references ("the next one", "the Pro version"), at the
                 cost of more tokens and possible confusion from stale
-                ``<ui_state>`` blocks; call ``reset_context()`` to clear on
-                demand.
+                ``<ui_state>`` blocks.
             prompt_guide: Wire-format guide appended to the LLM's
                 ``system_instruction`` so it can parse the ``<ui_state>`` /
                 ``<ui_event>`` messages. Defaults to ``UI_STATE_PROMPT_GUIDE``;
@@ -215,12 +213,12 @@ class UIWorker(LLMContextWorker):
         # Rendered into LLM context via ``inject_ui_state``.
         self._latest_snapshot: dict[str, Any] | None = None
         # Job currently being processed by this worker. Set in
-        # ``respond_with_llm``, cleared when the job completes. Lets
+        # ``_run_llm_turn``, cleared when the job completes. Lets
         # ``@tool`` methods (and the mixin tools) close out the job
         # without having to thread the job id through every call.
         self._current_job: BusJobRequestMessage | None = None
         # Resolved by ``respond_to_job`` to hand the result back to the
-        # in-flight ``respond_with_llm`` handler, which then sends the
+        # in-flight ``_run_llm_turn`` handler, which then sends the
         # job response. See the "Single-flight job semantics" section
         # in the class docstring.
         self._pending: asyncio.Future | None = None
@@ -407,7 +405,7 @@ class UIWorker(LLMContextWorker):
     def current_job(self) -> BusJobRequestMessage | None:
         """The job this worker is currently processing, or ``None`` when idle.
 
-        Set when ``respond_with_llm`` starts and cleared when the job
+        Set when a respond turn starts and cleared when the job
         completes. Lets ``@tool`` methods inspect the in-flight job
         without threading the message through every call.
         """
@@ -415,7 +413,7 @@ class UIWorker(LLMContextWorker):
 
     @job(name="respond", sequential=True)
     async def _respond_job(self, message: BusJobRequestMessage) -> None:
-        await self.respond_with_llm(message)
+        await self._run_llm_turn(message)
 
     def render_query(self, message: BusJobRequestMessage) -> str:
         """Extract the user's query text from a job request.
@@ -432,29 +430,27 @@ class UIWorker(LLMContextWorker):
         """
         return (message.payload or {}).get("query", "")
 
-    async def respond_with_llm(self, message: BusJobRequestMessage) -> None:
+    async def _run_llm_turn(self, message: BusJobRequestMessage) -> None:
         """Run one LLM turn for a job and respond when a ``@tool`` completes it.
 
-        Records the in-flight job, clears the context when
-        ``keep_history=False``, appends the rendered query, and runs the LLM
-        (the current ``<ui_state>`` is injected by the
+        Body of the built-in ``respond`` job. Records the in-flight job, clears
+        the context when ``keep_history=False``, appends the rendered query, and
+        runs the LLM (the current ``<ui_state>`` is injected by the
         ``on_before_process_frame`` hook). Then blocks until a ``@tool`` calls
-        ``respond_to_job`` and sends that result as the job response.
+        ``respond_to_job``, which chooses how the answer is delivered, and sends
+        the job response.
 
-        This is the body of the built-in ``@job(name="respond",
-        sequential=True)`` handler; spanning the full round-trip is what makes
-        ``respond`` requests single-flight (see the class docstring). Subclasses
-        wanting a differently named LLM job can register their own
-        ``@job(..., sequential=True)`` that calls this.
+        Spanning the full round-trip is what makes the job single-flight
+        (``@job(..., sequential=True)``; see the class docstring).
 
         Args:
-            message: The inbound ``respond`` job request.
+            message: The inbound job request.
         """
         self._current_job = message
         self._pending = asyncio.get_running_loop().create_future()
         try:
             if not self._keep_history:
-                await self.reset_context()
+                await self._reset_context()
             # The query goes in as a "user" message, not "developer": it's the
             # request to act on, whereas the SDK-injected <ui_state> / <ui_event>
             # messages are the "developer" (programmatic context) content. The
@@ -475,7 +471,7 @@ class UIWorker(LLMContextWorker):
             self._current_job = None
             self._pending = None
 
-    async def reset_context(self) -> None:
+    async def _reset_context(self) -> None:
         """Clear the LLM conversation history.
 
         Replaces all messages in the running context with an empty list via
@@ -489,32 +485,53 @@ class UIWorker(LLMContextWorker):
 
     async def respond_to_job(
         self,
-        response: dict | None = None,
+        answer: str | None = None,
         *,
-        speak: str | None = None,
+        tts_speak: bool = False,
         status: JobStatus = JobStatus.COMPLETED,
     ) -> None:
-        """Complete the in-flight job, handing the result to ``respond_with_llm``.
+        """Complete the in-flight job with the worker's answer.
 
         Typically called from a ``@tool`` once the worker has decided how to
-        answer. ``speak`` is the SDK convention for "text the voice worker hands
-        verbatim to TTS"; when set it's merged into the response as
-        ``{"speak": speak}``. No-op when no job is in flight or the job has
-        already been answered.
+        answer. ``tts_speak`` chooses delivery; the two modes are mutually
+        exclusive, so exactly one voice is heard per turn:
+
+        - ``tts_speak=False`` (default): the job responds with
+          ``{"answer": answer}`` and the requester's voice LLM phrases the reply.
+        - ``tts_speak=True``: ``answer`` is published as a ``BusTTSSpeakMessage``
+          and spoken verbatim by the requester's TTS (and appended to the
+          requester's conversation context, so follow-up turns see what was
+          said); the job responds with ``None`` so the requester's voice LLM
+          does not also run (which would otherwise speak over the verbatim phrase).
+
+        A falsy ``answer`` completes the turn silently (no ``BusTTSSpeakMessage``,
+        empty response), whichever mode is selected. No-op when no job is in
+        flight or it was already answered.
 
         Args:
-            response: Result data dict (merged with ``speak`` when provided).
-            speak: Optional verbatim-TTS text. Omit to complete the turn
-                silently (no ``speak`` key).
+            answer: The worker's answer -- spoken verbatim (``tts_speak=True``)
+                or handed to the requester's voice LLM to phrase (default).
+            tts_speak: Speak ``answer`` verbatim via the requester's TTS instead
+                of returning it for the requester's voice LLM to phrase.
             status: Completion status. Defaults to ``JobStatus.COMPLETED``.
         """
         pending = self._pending
-        if pending is None or pending.done():
+        if pending is None or pending.done() or self._current_job is None:
             return
-        payload: dict = dict(response) if response else {}
-        if speak is not None:
-            payload["speak"] = speak
-        pending.set_result({"response": payload, "status": status})
+        if tts_speak:
+            if answer:
+                await self.send_bus_message(
+                    BusTTSSpeakMessage(
+                        source=self.name,
+                        target=self._current_job.source,
+                        text=answer,
+                        append_to_context=True,
+                    )
+                )
+            response: dict | None = None
+        else:
+            response = {"answer": answer} if answer else None
+        pending.set_result({"response": response, "status": status})
 
     def user_job_group(
         self,
@@ -630,7 +647,7 @@ class UIWorker(LLMContextWorker):
                         payload={"query": research_query},
                         label=f"Research: {research_query}",
                     )
-                await self.respond_to_job(speak=answer)
+                await self.respond_to_job(answer)
                 await params.result_callback(None)
         """
         ctx = self.user_job_group(
@@ -821,27 +838,6 @@ class UIWorker(LLMContextWorker):
             _render_selection(selection, lines)
         lines.append("</ui_state>")
         return "\n".join(lines)
-
-    def visible_nodes(self) -> list[dict[str, Any]]:
-        """Return the snapshot nodes the user is currently looking at.
-
-        Walks the latest snapshot and returns a flat list of every
-        node whose ``state`` does not contain ``"offscreen"``. Useful
-        for apps that want to reason about visible interactables
-        without scanning the rendered ``<ui_state>`` text.
-
-        Ordering follows a depth-first traversal of the snapshot,
-        matching the order in ``<ui_state>``. Returns an empty list
-        when no snapshot has been received yet.
-        """
-        if not self._latest_snapshot:
-            return []
-        root = self._latest_snapshot.get("root")
-        if not isinstance(root, dict):
-            return []
-        out: list[dict[str, Any]] = []
-        _collect_visible(root, out)
-        return out
 
     async def inject_ui_state(self) -> None:
         """Append the latest ``<ui_state>`` block to the LLM context.

@@ -194,8 +194,7 @@ async def answer_about_screen(params: FunctionCallParams, query: str):
         await params.result_callback("Something went wrong on my side.")
         return
 
-    speak = (t.response or {}).get("speak")
-    await params.result_callback(speak or "I'm not sure how to answer that.")
+    await params.result_callback(t.response)
 
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):

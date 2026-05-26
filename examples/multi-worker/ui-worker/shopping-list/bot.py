@@ -35,7 +35,7 @@ Architecture::
     UIWorker "ui" (job-based, acts silently):
       └── @tool update_list(add, check, uncheck, remove, highlight)
             └── send_command("add_item" / "set_checked" / "remove_item")
-                + respond_to_job()   # no speak
+                + respond_to_job()   # no answer (silent)
 
 Run::
 
@@ -168,8 +168,8 @@ class ListWorker(UIWorker):
     A single bundled ``update_list`` tool, always called once per turn,
     maps the user's request to ``add_item`` / ``set_checked`` /
     ``remove_item`` UI commands (plus the standard ``highlight``). The
-    tool completes the ``respond`` job with no spoken reply
-    (``respond_to_job()`` with no ``speak``) — the separate voice layer
+    tool completes the ``respond`` job with no answer
+    (``respond_to_job()``), so nothing is spoken — the separate voice layer
     owns speech.
     """
 

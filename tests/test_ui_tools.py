@@ -173,7 +173,9 @@ class TestReplyToolMixin(unittest.IsolatedAsyncioTestCase):
         await worker.reply(params, answer="The Pixel 9 is from Google.")
 
         self.assertEqual(sent, [])
-        worker.respond_to_job.assert_awaited_once_with(speak="The Pixel 9 is from Google.")
+        worker.respond_to_job.assert_awaited_once_with(
+            "The Pixel 9 is from Google.", tts_speak=True
+        )
         params.result_callback.assert_awaited_once_with(None)
 
     async def test_reply_with_highlight_only(self):
@@ -192,7 +194,9 @@ class TestReplyToolMixin(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([m.command_name for m in sent], ["highlight"])
         self.assertEqual(sent[0].payload["ref"], "e29")
-        worker.respond_to_job.assert_awaited_once_with(speak="This one, the Nothing Phone 3.")
+        worker.respond_to_job.assert_awaited_once_with(
+            "This one, the Nothing Phone 3.", tts_speak=True
+        )
 
     async def test_reply_with_multiple_highlights(self):
         worker = _new(_WorkerWithReply)
@@ -210,7 +214,7 @@ class TestReplyToolMixin(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([m.command_name for m in sent], ["highlight"] * 3)
         self.assertEqual([m.payload["ref"] for m in sent], ["e5", "e8", "e47"])
-        worker.respond_to_job.assert_awaited_once_with(speak="Here are the Apple phones.")
+        worker.respond_to_job.assert_awaited_once_with("Here are the Apple phones.", tts_speak=True)
 
     async def test_reply_with_scroll_and_highlight_runs_in_order(self):
         worker = _new(_WorkerWithReply)
@@ -228,7 +232,7 @@ class TestReplyToolMixin(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual([m.command_name for m in sent], ["scroll_to", "highlight"])
-        worker.respond_to_job.assert_awaited_once_with(speak="Here's the iPhone 17.")
+        worker.respond_to_job.assert_awaited_once_with("Here's the iPhone 17.", tts_speak=True)
 
     async def test_reply_with_select_text_only(self):
         worker = _new(_WorkerWithReply)
@@ -246,7 +250,7 @@ class TestReplyToolMixin(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([m.command_name for m in sent], ["select_text"])
         self.assertEqual(sent[0].payload["ref"], "e11")
-        worker.respond_to_job.assert_awaited_once_with(speak="Here, in this paragraph.")
+        worker.respond_to_job.assert_awaited_once_with("Here, in this paragraph.", tts_speak=True)
 
     async def test_reply_with_scroll_and_select_text(self):
         worker = _new(_WorkerWithReply)
@@ -342,7 +346,7 @@ class TestReplyToolMixin(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0].payload["ref"], "e9")
-        worker.respond_to_job.assert_awaited_once_with(speak="x")
+        worker.respond_to_job.assert_awaited_once_with("x", tts_speak=True)
         params.result_callback.assert_awaited_once_with(None)
 
     async def test_reply_with_non_string_highlight_refs_skipped(self):
@@ -360,7 +364,7 @@ class TestReplyToolMixin(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual([m.payload["ref"] for m in sent], ["e1", "e2"])
-        worker.respond_to_job.assert_awaited_once_with(speak="x")
+        worker.respond_to_job.assert_awaited_once_with("x", tts_speak=True)
 
     async def test_reply_with_non_string_click_refs_skipped(self):
         worker = _new(_WorkerWithReply)
@@ -377,7 +381,7 @@ class TestReplyToolMixin(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual([m.payload["ref"] for m in sent], ["e1", "e3"])
-        worker.respond_to_job.assert_awaited_once_with(speak="x")
+        worker.respond_to_job.assert_awaited_once_with("x", tts_speak=True)
 
     async def test_reply_dispatches_via_helper_methods(self):
         worker = _new(_WorkerWithReply)

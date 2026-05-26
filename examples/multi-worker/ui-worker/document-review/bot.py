@@ -371,7 +371,7 @@ class ReviewWorker(ReplyToolMixin, UIWorker):
         # Remember which paragraph this review is for so we can attach
         # each worker's response to the right note.
         self._reviews[job_id] = {"paragraph_ref": paragraph_ref}
-        await self.respond_to_job(speak=answer)
+        await self.respond_to_job(answer, tts_speak=True)
         await params.result_callback(None)
 
     async def on_job_response(self, message: BusJobResponseMessage) -> None:
@@ -422,8 +422,7 @@ async def answer_about_screen(params: FunctionCallParams, query: str):
         await params.result_callback("Something went wrong on my side.")
         return
 
-    speak = (t.response or {}).get("speak")
-    await params.result_callback(speak or "I'm not sure how to answer that.")
+    await params.result_callback(t.response)
 
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):

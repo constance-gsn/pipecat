@@ -17,6 +17,7 @@ when RTVI is enabled.
 import asyncio
 import unittest
 
+from pipecat.bus import BusTTSSpeakMessage
 from pipecat.bus.ui.messages import (
     _UI_CANCEL_JOB_GROUP_BUS_EVENT_NAME,
     _UI_SNAPSHOT_BUS_EVENT_NAME,
@@ -27,6 +28,7 @@ from pipecat.bus.ui.messages import (
     BusUIJobGroupStartedMessage,
     BusUIJobUpdateMessage,
 )
+from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.filters.identity_filter import IdentityFilter
@@ -245,6 +247,41 @@ class TestUIBridgeOutbound(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(frames, [])
+
+
+class TestUISpeakBridge(unittest.IsolatedAsyncioTestCase):
+    async def test_speak_message_becomes_tts_speak_frame(self):
+        worker, _sent, frames = _make_root()
+
+        await worker.on_bus_message(
+            BusTTSSpeakMessage(source="ui", target="root", text="hello there")
+        )
+
+        speak = [f for f in frames if isinstance(f, TTSSpeakFrame)]
+        self.assertEqual(len(speak), 1)
+        self.assertEqual(speak[0].text, "hello there")
+
+    async def test_speak_message_works_without_rtvi(self):
+        # TTS does not require RTVI; the speak branch must run regardless.
+        worker, _sent, frames = _make_root(enable_rtvi=False)
+        self.assertIsNone(worker._rtvi)
+
+        await worker.on_bus_message(
+            BusTTSSpeakMessage(source="ui", target="root", text="hello there")
+        )
+
+        speak = [f for f in frames if isinstance(f, TTSSpeakFrame)]
+        self.assertEqual(len(speak), 1)
+        self.assertEqual(speak[0].text, "hello there")
+
+    async def test_speak_message_for_other_target_is_ignored(self):
+        worker, _sent, frames = _make_root()
+
+        await worker.on_bus_message(
+            BusTTSSpeakMessage(source="ui", target="someone-else", text="hello")
+        )
+
+        self.assertEqual([f for f in frames if isinstance(f, TTSSpeakFrame)], [])
 
 
 if __name__ == "__main__":

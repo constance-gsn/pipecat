@@ -11,8 +11,11 @@ import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
-from pipecat.bus.messages import BusJobCancelMessage, BusJobRequestMessage
-from pipecat.bus.ui.messages import _UI_SNAPSHOT_BUS_EVENT_NAME, BusUIEventMessage
+from pipecat.bus.messages import BusJobCancelMessage, BusJobRequestMessage, BusTTSSpeakMessage
+from pipecat.bus.ui.messages import (
+    _UI_SNAPSHOT_BUS_EVENT_NAME,
+    BusUIEventMessage,
+)
 from pipecat.frames.frames import (
     LLMContextFrame,
     LLMMessagesAppendFrame,
@@ -45,7 +48,7 @@ async def _make_worker(cls=_StubUIWorker, **kwargs) -> UIWorker:
     ``queue_frame`` is replaced with a recorder so tests can assert the
     frames the UI logic produces without running the pipeline. The
     respond handler sends its own response, so ``send_job_response`` is
-    mocked to let ``respond_with_llm`` run without an active job entry.
+    mocked to let ``_run_llm_turn`` run without an active job entry.
     """
     worker = cls("ui", llm=MagicMock(), active=False, **kwargs)
     tm = TaskManager()
@@ -71,14 +74,18 @@ async def _settle() -> None:
 
 async def _start(worker: UIWorker, message: BusJobRequestMessage) -> asyncio.Task:
     """Start a respond turn; it parks at ``await self._pending`` until resolved."""
-    t = asyncio.create_task(worker.respond_with_llm(message))
+    t = asyncio.create_task(worker._run_llm_turn(message))
     await _settle()
     return t
 
 
 def _respond_msg(job_id: str, query: str = "hi") -> BusJobRequestMessage:
     return BusJobRequestMessage(
-        source="voice", target="ui", job_name="respond", job_id=job_id, payload={"query": query}
+        source="voice",
+        target="ui",
+        job_name="respond",
+        job_id=job_id,
+        payload={"query": query},
     )
 
 
@@ -417,10 +424,6 @@ class TestUIWorkerSnapshot(unittest.IsolatedAsyncioTestCase):
         self.assertIn('- button "Visible" [ref=e2]', rendered)
         self.assertIn('- button "Below fold" [offscreen] [ref=e3]', rendered)
 
-    async def test_visible_nodes_empty_without_snapshot(self):
-        worker = await _make_worker()
-        self.assertEqual(worker.visible_nodes(), [])
-
     async def test_render_emits_selection_block_when_present(self):
         worker = await _make_worker()
         worker._latest_snapshot = {
@@ -463,34 +466,6 @@ class TestUIWorkerSnapshot(unittest.IsolatedAsyncioTestCase):
             "selection": {"text": "stuff"},
         }
         self.assertNotIn("<selection", worker.render_ui_state())
-
-    async def test_visible_nodes_filters_offscreen_entries(self):
-        worker = await _make_worker()
-        worker._latest_snapshot = {
-            "root": {
-                "ref": "e1",
-                "role": "generic",
-                "children": [
-                    {"ref": "e2", "role": "button", "name": "Visible"},
-                    {"ref": "e3", "role": "button", "name": "Below fold", "state": ["offscreen"]},
-                    {
-                        "ref": "e4",
-                        "role": "region",
-                        "name": "Tracks",
-                        "state": ["offscreen"],
-                        "children": [{"ref": "e5", "role": "button", "name": "Bloom"}],
-                    },
-                ],
-            },
-            "captured_at": 1700000000000,
-        }
-
-        refs = [n["ref"] for n in worker.visible_nodes()]
-        self.assertIn("e1", refs)
-        self.assertIn("e2", refs)
-        self.assertNotIn("e3", refs)
-        self.assertNotIn("e4", refs)
-        self.assertIn("e5", refs)
 
 
 class TestUIWorkerSnapshotInjection(unittest.IsolatedAsyncioTestCase):
@@ -634,7 +609,7 @@ class TestUIWorkerKeepHistory(unittest.IsolatedAsyncioTestCase):
             BusJobRequestMessage(source="voice", target="ui", job_id="t1", payload={"query": "hi"}),
         )
 
-        # Injection moved to the on_before_process_frame hook, so respond_with_llm
+        # Injection moved to the on_before_process_frame hook, so _run_llm_turn
         # itself queues only the query append.
         self.assertEqual(_update_frames(worker), [])
         appends = _append_frames(worker)
@@ -647,7 +622,7 @@ class TestUIWorkerKeepHistory(unittest.IsolatedAsyncioTestCase):
     async def test_reset_context_method_emits_update_frame(self):
         worker = await _make_worker(keep_history=True)
 
-        await worker.reset_context()
+        await worker._reset_context()
 
         updates = _update_frames(worker)
         self.assertEqual(len(updates), 1)
@@ -668,44 +643,64 @@ class TestUIWorkerRespondToJob(unittest.IsolatedAsyncioTestCase):
         await worker.respond_to_job()
         await t
 
-    async def test_respond_to_job_clears_current_and_sends_response(self):
+    async def test_respond_to_job_responds_with_answer(self):
         worker = await _make_worker()
-        message = BusJobRequestMessage(source="voice", target="ui", job_id="t1")
+        message = BusJobRequestMessage(source="voice", target="ui", job_name="respond", job_id="t1")
         t = await _start(worker, message)
 
-        await worker.respond_to_job(speak="hello")
+        await worker.respond_to_job("hello")
         await t
 
         worker.send_job_response.assert_awaited_once()
         call = worker.send_job_response.await_args
         self.assertEqual(call.args[0], "t1")
-        self.assertEqual(call.kwargs["response"], {"speak": "hello"})
+        self.assertEqual(call.kwargs["response"], {"answer": "hello"})
         self.assertIsNone(worker.current_job)
 
     async def test_respond_to_job_no_op_when_idle(self):
         worker = await _make_worker()
-        await worker.respond_to_job(speak="hello")
+        await worker.respond_to_job("hello")
         worker.send_job_response.assert_not_awaited()
 
-    async def test_respond_to_job_omits_speak_when_none(self):
+    async def test_respond_to_job_none_answer_responds_none(self):
         worker = await _make_worker()
-        t = await _start(worker, BusJobRequestMessage(source="voice", target="ui", job_id="t1"))
+        message = BusJobRequestMessage(source="voice", target="ui", job_name="respond", job_id="t1")
+        t = await _start(worker, message)
 
         await worker.respond_to_job()
         await t
 
-        call = worker.send_job_response.await_args
-        self.assertEqual(call.kwargs["response"], {})
+        self.assertIsNone(worker.send_job_response.await_args.kwargs["response"])
 
-    async def test_respond_to_job_merges_speak_into_response(self):
+    async def test_respond_to_job_tts_speak_speaks_and_responds_none(self):
         worker = await _make_worker()
-        t = await _start(worker, BusJobRequestMessage(source="voice", target="ui", job_id="t1"))
+        worker.send_bus_message = AsyncMock()
+        message = BusJobRequestMessage(source="voice", target="ui", job_name="respond", job_id="t1")
+        t = await _start(worker, message)
 
-        await worker.respond_to_job({"description": "scrolled"}, speak="ok")
+        await worker.respond_to_job("spoken phrase", tts_speak=True)
         await t
 
-        call = worker.send_job_response.await_args
-        self.assertEqual(call.kwargs["response"], {"description": "scrolled", "speak": "ok"})
+        # Responds None so the requester's voice LLM does not run...
+        self.assertIsNone(worker.send_job_response.await_args.kwargs["response"])
+        # ...and publishes a BusTTSSpeakMessage to the requester for its TTS.
+        worker.send_bus_message.assert_awaited_once()
+        sent = worker.send_bus_message.await_args.args[0]
+        self.assertIsInstance(sent, BusTTSSpeakMessage)
+        self.assertEqual(sent.text, "spoken phrase")
+        self.assertEqual(sent.target, "voice")
+
+    async def test_respond_to_job_tts_speak_empty_answer_does_not_speak(self):
+        worker = await _make_worker()
+        worker.send_bus_message = AsyncMock()
+        message = BusJobRequestMessage(source="voice", target="ui", job_name="respond", job_id="t1")
+        t = await _start(worker, message)
+
+        await worker.respond_to_job(tts_speak=True)
+        await t
+
+        worker.send_bus_message.assert_not_awaited()
+        self.assertIsNone(worker.send_job_response.await_args.kwargs["response"])
 
     async def test_cancellation_frees_lock_for_subsequent_jobs(self):
         worker = await _make_worker()
@@ -728,7 +723,7 @@ class TestUIWorkerRespondToJob(unittest.IsolatedAsyncioTestCase):
         await _settle()
         self.assertIs(worker.current_job, msg_b)
 
-        await worker.respond_to_job(speak="B done")
+        await worker.respond_to_job("B done")
         await _settle()
 
     async def test_cancel_unknown_job_id_is_noop(self):
@@ -746,7 +741,7 @@ class TestUIWorkerRespondToJob(unittest.IsolatedAsyncioTestCase):
         self.assertIs(worker.current_job, msg_a)
         self.assertTrue(worker._job_locks["respond"].locked())
 
-        await worker.respond_to_job(speak="A done")
+        await worker.respond_to_job("A done")
         await _settle()
 
     async def test_concurrent_same_name_jobs_serialize(self):
@@ -762,11 +757,11 @@ class TestUIWorkerRespondToJob(unittest.IsolatedAsyncioTestCase):
         await _settle()
         self.assertIs(worker.current_job, msg_a)
 
-        await worker.respond_to_job(speak="A done")
+        await worker.respond_to_job("A done")
         await _settle()
         self.assertIs(worker.current_job, msg_b)
 
-        await worker.respond_to_job(speak="B done")
+        await worker.respond_to_job("B done")
         await _settle()
         self.assertIsNone(worker.current_job)
 
@@ -791,7 +786,7 @@ class TestUIWorkerRespondJob(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(appends[0].run_llm)
         self.assertEqual(worker.current_job.job_id, "t1")
 
-        await worker.respond_to_job(speak="done")
+        await worker.respond_to_job("done")
         await t
         self.assertIsNone(worker.current_job)
         worker.send_job_response.assert_awaited_once()
@@ -821,7 +816,7 @@ class TestUIWorkerRespondJob(unittest.IsolatedAsyncioTestCase):
         worker = await _make_worker(cls=_Boom)
 
         with self.assertRaises(RuntimeError):
-            await worker.respond_with_llm(
+            await worker._run_llm_turn(
                 BusJobRequestMessage(
                     source="voice", target="ui", job_id="t1", payload={"query": "x"}
                 )

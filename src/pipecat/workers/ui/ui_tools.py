@@ -12,6 +12,12 @@ required spoken answer with the full set of standard UI actions.
 One tool call per turn; the model cannot drop the terminator because
 ``answer`` is a required argument that the API schema enforces.
 
+The ``answer`` is spoken verbatim by the requester's TTS
+(``respond_to_job(answer, tts_speak=True)``): the worker authors the
+exact spoken phrase, and the requester's voice LLM does not re-run.
+Apps that instead want the requester's voice LLM to phrase the reply
+hand-roll their own ``@tool`` and call ``respond_to_job(answer)``.
+
 The bundled mixin covers the canonical app shapes (pointing,
 reading, form-fill) and any blend of them. Apps don't need to pick
 a mode up front; the LLM uses whichever fields make sense per turn,
@@ -52,11 +58,14 @@ class ReplyToolMixin:
     uses whichever fields fit the user's request per turn; unused
     fields stay ``null`` and don't affect behavior.
 
-    Apps that want a minimal schema (only the fields actually used,
-    or app-specific commands) write their own ``@tool reply`` on the
-    ``UIWorker`` subclass directly. Use the helper methods on
-    ``UIWorker`` plus ``send_command`` to dispatch the underlying UI
-    commands.
+    Delivers ``answer`` as verbatim TTS
+    (``respond_to_job(answer, tts_speak=True)``) -- the worker speaks
+    the exact phrase. Apps that want a minimal schema (only the fields
+    actually used, or app-specific commands), or that want the
+    requester's voice LLM to phrase the reply instead, write their own
+    ``@tool reply`` on the ``UIWorker`` subclass directly. Use the
+    helper methods on ``UIWorker`` plus ``send_command`` to dispatch the
+    underlying UI commands.
 
     The host class must provide ``scroll_to``, ``highlight``,
     ``select_text``, ``click``, ``set_input_value``, and
@@ -151,5 +160,5 @@ class ReplyToolMixin:
                 if not isinstance(ref, str):
                     continue
                 await self.click(ref)  # type: ignore[attr-defined]
-        await self.respond_to_job(speak=answer)  # type: ignore[attr-defined]
+        await self.respond_to_job(answer, tts_speak=True)  # type: ignore[attr-defined]
         await params.result_callback(None)
