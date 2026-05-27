@@ -151,16 +151,6 @@ legend {
   resize: vertical;
 }
 
-.checkbox-field {
-  flex-direction: row;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.checkbox-field label {
-  font-weight: 400;
-}
-
 .actions {
   display: flex;
   gap: 1rem;

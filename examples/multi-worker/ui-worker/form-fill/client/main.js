@@ -9,7 +9,7 @@
  * ``<textarea>``. Crucially it dispatches ``input`` and ``change``
  * events so React-controlled or other frameworks pick up the change
  * naturally; the React standard handler does the same. ``click``
- * is the catch-all for checkboxes, radios, and submit buttons.
+ * presses the submit button (and works for any clickable element).
  *
  * The submit button intercepts the form's submit event so the demo
  * stays on-page after the worker submits. Real apps would let it
@@ -163,7 +163,7 @@ async function connect() {
     connectButton.dataset.state = "connected";
     connectButton.textContent = "Disconnect";
     connectButton.disabled = false;
-    setStatus("Connected. Try: 'My name is John Smith'", 5000);
+    setStatus("Connected — the assistant will guide you through the form.", 5000);
   } catch (err) {
     console.error("Connect failed:", err);
     setStatus(`Connect failed: ${err.message ?? err}`, 4000);

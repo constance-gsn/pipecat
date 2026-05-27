@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Form fill — UIAgent demo</title>
+    <title>Form fill — UIWorker a11y demo</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -16,13 +16,13 @@
       <form id="application-form" aria-label="Job application">
         <h2>Apply for: Software Engineer</h2>
         <p class="hint">
-          Tell the assistant what to put in any field. Try: "my name
-          is John Smith, my email is john at example dot com". When
-          you're ready, say "submit".
+          Click <strong>Connect</strong> and the assistant will walk you
+          through this form by voice — just answer its questions. You
+          don't need to look at the screen.
         </p>
 
         <fieldset>
-          <legend>Your details</legend>
+          <legend>Personal information</legend>
 
           <div class="field">
             <label for="first-name">First name</label>
@@ -40,13 +40,13 @@
           </div>
 
           <div class="field">
-            <label for="phone">Phone (optional)</label>
+            <label for="phone">Phone number</label>
             <input id="phone" name="phone" type="tel" autocomplete="tel" />
           </div>
         </fieldset>
 
         <fieldset>
-          <legend>About you</legend>
+          <legend>Job qualifications</legend>
 
           <div class="field">
             <label for="experience">Years of relevant experience</label>
@@ -54,22 +54,8 @@
           </div>
 
           <div class="field">
-            <label for="cover">Why are you interested?</label>
+            <label for="cover">Why are you interested in this role?</label>
             <textarea id="cover" name="cover" rows="5"></textarea>
-          </div>
-        </fieldset>
-
-        <fieldset>
-          <legend>Confirm</legend>
-
-          <div class="field checkbox-field">
-            <input id="terms" name="terms" type="checkbox" />
-            <label for="terms">I agree to the terms of service.</label>
-          </div>
-
-          <div class="field checkbox-field">
-            <input id="newsletter" name="newsletter" type="checkbox" />
-            <label for="newsletter">Send me product updates.</label>
           </div>
         </fieldset>
 

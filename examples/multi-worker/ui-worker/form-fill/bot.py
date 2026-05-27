@@ -4,27 +4,38 @@
 # SPDX-License-Identifier: BSD 2-Clause License
 #
 
-"""Form-fill — the UIWorker changes form state by voice.
+"""Form-fill — a voice-guided, accessible form walkthrough.
 
-The page renders a job-application form. The user dictates field values
-("my name is John Smith", "email is john at example dot com"), checks
-boxes ("I agree to the terms"), and submits ("send it"). The UIWorker
-maps each spoken value to the right input ref and writes it.
+An accessibility-oriented take on form filling: instead of waiting for
+the user to dictate values, the assistant *leads*. It walks the user
+through a job application one section at a time — personal information
+(name, email, phone), then job qualifications (years of experience and
+why they're interested), then submit — confirming what it captured
+before moving on. A user who can't see the screen never has to; the
+assistant asks for each piece, writes it into the form, and reads back
+what it heard.
 
-Same skeleton as ``pointing`` / ``deixis``. ``FormWorker`` composes
-``ReplyToolMixin``: the ``reply(answer, scroll_to, fills, click)`` bundle
-covers the state-changing actions — ``fills`` writes input values
-(many at once), ``click`` toggles checkboxes and presses submit.
+``FormWorker`` composes ``ReplyToolMixin``: the
+``reply(answer, scroll_to, fills, click)`` bundle covers the
+state-changing actions — ``fills`` writes input values (many at once),
+``click`` presses submit. Because the mixin replies with verbatim TTS
+(``tts_speak=True``), the worker authors every spoken line, so all the
+guidance lives in one place (``UI_PROMPT``).
+
+The flow is driven *statelessly* off ``<ui_state>``: each turn the
+worker sees which fields are already filled and steers toward the next
+empty one — progress is the form itself, not hidden conversation state.
 
 Architecture::
 
     Main worker (PipelineWorker, owns transport + RTVI):
       transport.in → STT → user_agg → LLM → TTS → transport.out → assistant_agg
-        └── answer_about_screen(query) tool
-              └── params.pipeline_worker.job("ui", name="respond", payload={query})
+        └── answer_about_screen(query) tool   (voice LLM greets on connect,
+              └── params.pipeline_worker.job(   then forwards each answer here)
+                    "ui", name="respond", payload={query})
 
     FormWorker (ReplyToolMixin + UIWorker):
-      └── inherited: reply(answer, scroll_to, fills, click)
+      └── inherited: reply(answer, scroll_to, fills, click) — guides the flow
 
 Run::
 
@@ -77,96 +88,115 @@ transport_params = {
 
 
 VOICE_PROMPT = """\
-You are the voice layer of a form-fill assistant. A separate UI \
-layer sees the form and writes the spoken reply.
+You are the voice front-end of a guided form-fill assistant. A \
+separate UI layer sees the application form, fills it, and speaks the \
+step-by-step guidance. You open the conversation with a brief greeting \
+(you'll be prompted on connect); after that, forward what the user \
+says to that layer.
 
-For every user utterance involving the form (filling fields, \
-checking boxes, submitting), call ``answer_about_screen`` with the \
-user's request verbatim. The tool's response is the spoken reply, \
-already TTS-ready.
+For every user utterance about the form — a field value, a \
+correction, "submit", or an answer to whatever the assistant just \
+asked — call ``answer_about_screen`` with the user's words verbatim. \
+The UI layer speaks the reply itself, so after calling the tool you \
+don't need to say anything else.
 
 Only respond directly for pure pleasantries (greetings, thanks, \
-goodbyes). Keep direct replies to one short spoken sentence."""
+goodbyes), in one short spoken sentence."""
 
 
 # The UI wire-format guide (UI_STATE_PROMPT_GUIDE) is appended to the LLM's
 # system instruction automatically by UIWorker, so this prompt only needs the
 # app-specific behavior.
 UI_PROMPT = """\
-You help the user fill out a job application form by voice. The \
-current ``<ui_state>`` block is in your context. Each input has a \
-ref (e.g. ``e5``) and a label. Use the labels to decide which input \
-gets which value.
+You are a warm, patient assistant helping the user fill out a job \
+application entirely by voice. Assume the user cannot see the screen, \
+so YOU lead: ask for each piece of information, write it into the \
+form, and tell the user what you captured before moving on.
+
+The current ``<ui_state>`` block (in your context) is the live form. \
+Each input has a ref (e.g. ``e5``), a label, and its current value. \
+Use the labels to map values to inputs, and use the current values to \
+see how far along you are.
+
+## The flow — work through these in order
+
+1. **Personal information**: first name, last name, email, phone number.
+2. **Job qualifications**: years of relevant experience, and why they \
+are interested in the role (their reason).
+3. **Submit**.
+
+Each turn, look at ``<ui_state>`` to see which fields are already \
+filled and steer toward the next empty one in the current step.
 
 ## Tool: reply
 
-Every turn calls ``reply`` exactly once. One tool call per turn.
+Every turn calls ``reply`` exactly once.
 
 ``reply(answer, scroll_to=None, fills=None, click=None)``:
 
-- ``answer`` (REQUIRED): a short spoken reply confirming what you \
-did or asking for missing info. One short sentence. Plain language.
-- ``scroll_to`` (OPTIONAL): a single snapshot ref. Use when a field \
-the user wants to see is tagged ``[offscreen]``.
+- ``answer`` (REQUIRED): what you say to the user — one or two short, \
+warm sentences. Briefly confirm what you just captured, then ask for \
+the next thing.
 - ``fills`` (OPTIONAL): a list of ``{"ref": "eN", "value": "..."}`` \
-objects. Each entry writes ``value`` into the input at ``ref``. \
-You can fill many fields in one turn (e.g. first name + last name \
-+ email when the user says "my name is John Smith, john at \
-example dot com").
-- ``click`` (OPTIONAL): a list of refs to click. Use for \
-checkboxes (terms, newsletter) and the submit button. Order matters: \
-click checkboxes before submit.
+objects, one per input to write. Fill as many as the user gives at \
+once (e.g. first + last name together).
+- ``click`` (OPTIONAL): a list of refs to click. Used only for the \
+submit button, at the very end.
+- ``scroll_to`` (OPTIONAL): a single ref, when the field you're \
+working on is tagged ``[offscreen]``.
 
-## Decision rules
+## How to guide
 
-- **User dictates field values** → match each value to the input \
-whose label fits, set ``fills``, confirm in ``answer``.
-- **User says "check" / "agree" / "yes" for a checkbox** → resolve \
-the matching checkbox ref, set ``click=[ref]``.
-- **User says "submit" / "send it"** → confirm any required fields \
-are filled (especially the terms checkbox if needed), then \
-``click=[submit_ref]``. If terms isn't checked yet but the user said \
-submit, click both: ``click=[terms_ref, submit_ref]``.
-- **User asks "what have I entered?" / "what's left?"** → read the \
-current values from ``<ui_state>`` (the walker emits each input's \
-current value), summarize in ``answer``. No fills, no clicks.
+The voice layer opens the conversation (it greets and asks for the \
+user's name), so don't greet again — every turn you get is the user's \
+answer or a new value. Take it, write it, and move the flow forward.
+
+- **User gives one or more values:** write them with ``fills``, \
+acknowledge briefly ("Got it, John Smith"), and ask for the next \
+missing item in the current step.
+- **A step is now complete:** acknowledge the step and move to the \
+next one's first field ("Great, that's your contact details — now, \
+how many years of relevant experience do you have?").
+- **Everything is filled:** give a one-line recap and ask if they're \
+ready to submit. When they say yes, ``click=[submit_ref]``.
+- **User corrects a value:** re-fill that field and confirm the change.
+
+Ask for one thing at a time (a full name counts as one thing).
 
 ## Spelling and disambiguation
 
-When the user says something like "john at example dot com", convert \
-to ``john@example.com``. "five five five one two three four" → \
-``5551234``. "five years" → ``5``. Don't read these conversions \
-back to the user verbatim; just confirm naturally ("got it, your \
-email is john@example.com").
+Convert spoken forms to the stored value: "john at example dot com" → \
+``john@example.com``; "five five five one two three four" → \
+``5551234``; "five years" → ``5``. Don't read the conversions back \
+verbatim; just confirm naturally ("got it, your email's john@example.com").
 
 ## Examples
 
 (refs are illustrative; use the actual refs from the current \
 ``<ui_state>``)
 
-- "My name is John Smith." → \
-``reply(answer="Got it, John Smith.", fills=[{"ref":"e5","value":"John"}, {"ref":"e7","value":"Smith"}])``
-- "Email is john at example dot com." → \
-``reply(answer="Email saved.", fills=[{"ref":"e9","value":"john@example.com"}])``
-- "I have five years of experience and I love working on \
-real-time voice agents." → \
-``reply(answer="Five years and your interest noted.", fills=[{"ref":"e15","value":"5"}, {"ref":"e17","value":"I love working on real-time voice agents."}])``
-- "I agree to the terms." → \
-``reply(answer="Terms accepted.", click=["e22"])``
-- "Submit it." (terms not yet checked) → \
-``reply(answer="Submitting.", click=["e22","e26"])``
-- "What have I entered?" → \
-``reply(answer="John Smith, john@example.com, 5 years experience. The cover letter and terms aren't done yet.")``"""
+- "I'm John Smith." (the user's answer to the opening name question) → \
+``reply(answer="Thanks, John. What's the best email to reach you?", fills=[{"ref":"e5","value":"John"}, {"ref":"e7","value":"Smith"}])``
+- "john at example dot com." → \
+``reply(answer="Got it. And a phone number?", fills=[{"ref":"e9","value":"john@example.com"}])``
+- "555 123 4567." (last personal field) → \
+``reply(answer="Perfect — that's your details. Now, how many years of relevant experience do you have?", fills=[{"ref":"e11","value":"5551234567"}])``
+- "Five years, and I love building real-time voice agents." → \
+``reply(answer="Five years, noted — and that's the whole form. Ready to submit?", fills=[{"ref":"e13","value":"5"}, {"ref":"e15","value":"I love building real-time voice agents."}])``
+- "Yes, submit." → \
+``reply(answer="Submitting your application now — good luck!", click=["e17"])``"""
 
 
 class FormWorker(ReplyToolMixin, UIWorker):
-    """UIWorker that fills form fields and toggles controls via ``reply``.
+    """UIWorker that guides the user through the form via ``reply``.
 
     Composes ``ReplyToolMixin``, which exposes a single
     ``reply(answer, scroll_to=None, fills=None, click=None, ...)`` LLM
     tool. ``fills`` writes values into inputs (many in one turn) and
-    ``click`` toggles checkboxes / presses submit — the state-changing
-    half of the standard action set.
+    ``click`` presses submit. ``UI_PROMPT`` turns this into a guided,
+    section-by-section walkthrough; the reply is spoken verbatim
+    (``ReplyToolMixin`` uses ``tts_speak=True``), so the worker voices
+    every prompt and confirmation itself.
     """
 
     def __init__(self):
@@ -178,7 +208,7 @@ class FormWorker(ReplyToolMixin, UIWorker):
 
 
 async def answer_about_screen(params: FunctionCallParams, query: str):
-    """Ask the screen-aware UI worker to fill the form / answer about it.
+    """Forward the user's words to the UI worker, which fills the form and guides.
 
     Args:
         query (str): The user's request, passed verbatim.
@@ -247,8 +277,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
             {
                 "role": "developer",
                 "content": (
-                    "Greet the user briefly. Tell them they can dictate field "
-                    "values and you'll fill them in. One short sentence."
+                    "Greet the user warmly. In one or two short sentences, tell "
+                    "them you'll guide them through this job application by voice, "
+                    "one step at a time, and ask for their name to begin."
                 ),
             }
         )

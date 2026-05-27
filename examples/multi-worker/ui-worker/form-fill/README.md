@@ -1,29 +1,41 @@
 # form-fill
 
-The UIWorker fills form inputs and clicks buttons by voice. The page
-renders a job application with text fields, a textarea, checkboxes, and
-a submit button. Tell the worker your name, email, and the rest; when
-you're ready, say "submit."
+A voice-guided, **accessibility-first** form walkthrough. Instead of
+waiting for the user to dictate values, the assistant *leads*: it walks
+the user through a job application one section at a time — personal
+information (name, email, phone), then job qualifications (years of
+experience and why they're interested), then submit — confirming what it
+captured before moving on. A user who can't see the screen never has to.
 
 ## What it shows
 
-- The **state-changing actions**: `set_input_value` for writing into
-  inputs, `click` for checkboxes and submit. Both are bundled into the
-  same `ReplyToolMixin` that pointing and deixis use — `fills` is a list
-  of `{"ref", "value"}` so the LLM can fill several fields in one turn
-  ("my name is John Smith" fills first AND last name in one call), and
-  `click` is a list so checkboxes and submit run in order.
-- That `FormWorker` is a one-line composition:
-  `class FormWorker(ReplyToolMixin, UIWorker)`. Same shape as pointing
-  and deixis; the visual fields (`highlight`, `select_text`) just stay
-  `null` here, and the prompt steers the LLM toward `fills` / `click`.
+- **A proactive, guided flow.** The voice agent greets on connect and
+  asks for the user's name; from there it hands each answer to the UI
+  worker, which writes it into the form with `set_input_value`, reads
+  back what it heard, and asks for the next piece — section by section.
+- **Driven by `<ui_state>`, not hidden state.** `FormWorker` runs
+  stateless (`keep_history=False`): each turn it sees which fields are
+  already filled and steers toward the next empty one. Progress *is* the
+  form — there's no separate step counter to keep in sync.
+- **The worker owns every spoken line.** `FormWorker` composes
+  `ReplyToolMixin`, which replies with verbatim TTS (`tts_speak=True`),
+  so the worker's `answer` is spoken directly by the main pipeline's TTS
+  and the voice LLM never paraphrases it. All the guidance lives in one
+  prompt (`UI_PROMPT`).
+- **The state-changing actions:** `fills` (a list of `{"ref","value"}`,
+  so several fields can be written in one turn — "I'm John Smith" fills
+  first AND last name) and `click` (to press submit at the end). Same
+  `ReplyToolMixin` bundle that pointing and deixis use, just exercising
+  the input-writing fields.
 
 ## What it adds vs. `pointing` and `deixis`
 
-Those exercise the visual / attention-pointing fields of `reply`. This
-one exercises the state-changing fields (`fills`, `click`). Same
-composition, same mixin — different fields per turn, driven by the
-prompt.
+Those are *reactive* — they answer one-off questions and exercise the
+visual / attention-pointing fields of `reply` (`highlight`,
+`select_text`). This one is *proactive*: the assistant drives a
+multi-step flow and exercises the state-changing fields (`fills`,
+`click`). Same composition, same mixin — different fields, and a leading
+rather than reacting posture.
 
 ## Run
 
@@ -50,16 +62,21 @@ Open `http://localhost:5173` and click **Connect**.
 
 ## What to try
 
-- _"My name is John Smith."_ — fills first and last name in one call.
-- _"My email is john at example dot com."_ — converts the spoken form to
-  `john@example.com` and fills the email field.
-- _"I have five years of experience and I love working on real-time
-  voice agents."_ — fills two fields in one call.
-- _"Agree to the terms."_ — clicks the terms checkbox.
-- _"What have I entered so far?"_ — reads back current values from
-  `<ui_state>` (no fills, no clicks).
-- _"Submit it."_ — clicks submit. If terms isn't ticked yet, the worker
-  clicks both in order: terms, then submit.
+Just click **Connect** and answer the assistant — it leads. A typical
+session:
+
+- _"I'm John Smith."_ — fills first and last name, then asks for your
+  email.
+- _"john at example dot com."_ — converts to `john@example.com`, then
+  asks for your phone number.
+- _"555 123 4567."_ — fills it, confirms your details are complete, and
+  moves on to qualifications.
+- _"Five years, and I love building real-time voice agents."_ — fills
+  both qualification fields and asks if you're ready to submit.
+- _"Yes."_ — clicks submit.
+
+You can correct anything as you go (_"actually, my email is …"_) and the
+assistant re-fills just that field.
 
 ## Requirements
 
