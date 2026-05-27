@@ -3,18 +3,18 @@
 Every voice turn drives the UI; speech is incidental. The user builds a
 shopping list by talking — "add milk and eggs", "check off the bread",
 "drop the last one", "what's left?" — and the list updates on screen
-every turn. The assistant may also say something back. The two halves run
-in parallel on separate workers; neither calls the other as a tool.
+every turn. The assistant may also say something back. Updates run in
+parallel on separate workers; the voice layer never mutates the list.
 
-This is the **bridge-free** pattern for "every input acts, may speak."
+This is the pattern for "every input acts, may speak."
 
 ## What it shows
 
-- **A standard voice pipeline + a UIWorker, no bridging.** The voice
-  layer is an ordinary `transport → STT → LLM → TTS` pipeline whose LLM
-  just converses (no tools, never touches the list). Its user aggregator
-  fires `on_user_turn_stopped` once per user turn, and that handler
-  dispatches the transcript to the UIWorker as a `respond` job
+- **A standard voice pipeline + a UIWorker.** The voice layer is an
+  ordinary `transport → STT → LLM → TTS` pipeline whose LLM converses and
+  never *mutates* the list. Its user aggregator fires
+  `on_user_turn_stopped` once per user turn, and that handler dispatches
+  the transcript to the UIWorker as a `respond` job
   (`worker.job("ui", name="respond", payload={"query": transcript})`) —
   a bus message. The UIWorker does all the list work, silently, on its
   own worker, so its LLM output never reaches TTS.
@@ -27,14 +27,21 @@ This is the **bridge-free** pattern for "every input acts, may speak."
   standard `highlight`, used to *show* what's left). Each item is a
   checkbox whose accessible name is the item text, so the snapshot exposes
   every item's label and checked state.
+- **The voice layer reads the list on demand.** It has one read-only tool,
+  `check_list`, that reads the UIWorker's live snapshot
+  (`ListWorker.list_summary`) and answers "what's left?" / "what's on my
+  list?" from what's *really* on screen — including items the user checked
+  off or added by hand. The snapshot is the shared source of truth: the
+  UIWorker acts on it, the voice layer reads it.
 
 ## What it adds vs. the prior demos
 
-The other demos use the **request/response delegation** shape: a voice LLM
-decides, via a tool call, when to consult the UIWorker. This one removes
-that decision — **every** user turn goes to the UIWorker automatically,
-and the voice LLM runs independently for conversation. The wiring is a
-single `on_user_turn_stopped` handler instead of a delegating tool.
+The other demos use the **request/response delegation** shape: the voice
+LLM decides, via a tool call, when to consult the UIWorker. Here every user
+turn *mutates* the list automatically (the `on_user_turn_stopped` handler,
+not a tool), and the voice LLM runs independently for conversation. It
+keeps just one small tool — `check_list` — for *reading* the list when the
+user asks, since it otherwise can't see the screen.
 
 ## Run
 
@@ -67,12 +74,14 @@ Open `http://localhost:5173` and click **Connect**.
 - _"Check off the bread."_ — it gets ticked and struck through.
 - _"Actually, drop the butter."_ — removed.
 - _"Clear the ones I've already got."_ — removes everything checked.
-- _"What's left?"_ — the unchecked items pulse, and the voice tells you.
+- _"What's left?"_ — the unchecked items pulse, and the voice reads them
+  out (via `check_list`).
 - _"Hi there!"_ — the voice greets you; the list is unchanged (the
   UIWorker no-ops).
 
-You can also type in the box to add items by hand — they go through the
-same snapshot path, so the worker sees them next turn.
+You can also **check a box or type a new item by hand**, then ask _"what's
+on my list?"_ — the voice answers from the real list, including your manual
+edits, because `check_list` reads the live snapshot.
 
 ## Requirements
 
@@ -85,8 +94,7 @@ A `.env` in the example folder is the easiest way to set these (see
 
 ## What this example _doesn't_ show
 
-The voice layer is **blind to the screen** — it converses and answers from
-the dialogue so far, but it doesn't read the live list (only the UIWorker
-sees the snapshot). For "what's left?" the UIWorker highlights the answer
-visually while the voice gives a from-memory summary. The list is also not
-persisted — refresh and it's gone.
+The voice layer sees the list only through the narrow `check_list` tool —
+a flat item/checked summary, not the full page (reading the whole screen is
+the UIWorker's job). State flows one way for changes (voice → UIWorker,
+never the reverse), and the list isn't persisted — refresh and it's gone.

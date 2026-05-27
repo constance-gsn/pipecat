@@ -9,13 +9,16 @@
 The page renders a shopping list. The user talks: "add milk and eggs",
 "check off the bread", "drop the last one", "what's left?". Every user
 turn updates the list on screen; the assistant may also say something
-back. The two halves run in parallel on separate workers — neither calls
-the other as a tool.
+back. Updates run in parallel on separate workers — the voice layer
+never mutates the list.
 
-This is the bridge-free pattern for "every input acts, may speak":
+This is the pattern for "every input acts, may speak":
 
 - The **voice layer** is an ordinary voice pipeline (STT → LLM → TTS).
-  Its LLM just converses — it has no tools and never touches the list.
+  Its LLM converses and never *mutates* the list. It has one read-only
+  tool, ``check_list``, to look up what's currently on screen when the
+  user asks — otherwise it can't see the page, and so can't know about
+  items the user checked off (or added) by hand.
 - A **UIWorker** ("ui") does all the list work. It is *not* in the voice
   pipeline. Instead, the voice pipeline's user aggregator fires
   ``on_user_turn_stopped`` once per user turn; that handler dispatches
@@ -25,17 +28,24 @@ This is the bridge-free pattern for "every input acts, may speak":
   remove items. It acts silently — its LLM output never reaches TTS,
   because it lives on its own worker.
 
+The snapshot is the shared source of truth: the UIWorker acts on it, and
+``check_list`` reads it (via ``ListWorker.list_summary``) so the voice
+layer answers list questions from what's really on screen — including
+manual edits — instead of from conversation memory.
+
 Architecture::
 
     Voice pipeline (PipelineWorker "main", owns transport + RTVI):
       transport.in → STT → user_agg → LLM → TTS → transport.out → assistant_agg
-        └── @on_user_turn_stopped: worker.job("ui", name="respond",
-                                              payload={"query": transcript})
+        ├── @on_user_turn_stopped: worker.job("ui", name="respond",
+        │                                     payload={"query": transcript})
+        └── @tool check_list() → list_worker.list_summary()   # read-only
 
     UIWorker "ui" (job-based, acts silently):
       └── @tool update_list(add, check, uncheck, remove, highlight)
             └── send_command("add_item" / "set_checked" / "remove_item")
                 + respond_to_job()   # no answer (silent)
+      └── list_summary() → reads the live snapshot for check_list
 
 Run::
 
@@ -55,6 +65,7 @@ import os
 from dotenv import load_dotenv
 from loguru import logger
 
+from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.job_context import JobError
@@ -93,12 +104,14 @@ You are the voice of a shopping-list assistant. A separate UI layer \
 sees the list and updates it on screen; you do NOT touch the list \
 yourself and you cannot see the screen.
 
-Your job is to be a brief, friendly companion. Acknowledge what the \
-user asked for ("Sure, adding milk and eggs"), react naturally, and \
-answer questions from the conversation so far ("So far you've asked \
-for milk, eggs, and bread"). Keep every reply to one short spoken \
-sentence. Don't describe how you're updating the list — the screen \
-shows that. For a plain greeting, greet back warmly."""
+Be a brief, friendly companion. Acknowledge what the user asked for \
+("Sure, adding milk and eggs") and react naturally. When the user asks \
+what's on the list or what's still needed, call ``check_list`` and \
+answer from what it returns — the user may have checked items off (or \
+added them) on screen themselves, so never answer about the list's \
+contents from memory. Keep every reply to one short spoken sentence. \
+Don't describe how you're updating the list — the screen shows that. \
+For a plain greeting, greet back warmly."""
 
 
 # The UI wire-format guide (UI_STATE_PROMPT_GUIDE) is appended to the LLM's
@@ -160,6 +173,18 @@ with no arguments (no-op) so the turn completes.
 - "What's left?" (e7, e11 unchecked) → \
 ``update_list(highlight=["e7", "e11"])``
 - "Hey there." → ``update_list()``"""
+
+
+def _collect_checkbox_items(node, items: list[tuple[str, bool]]) -> None:
+    """Walk an a11y snapshot node, collecting (text, checked) for each checkbox."""
+    if not isinstance(node, dict):
+        return
+    if node.get("role") == "checkbox":
+        name = node.get("name")
+        if isinstance(name, str) and name:
+            items.append((name, "checked" in (node.get("state") or [])))
+    for child in node.get("children") or []:
+        _collect_checkbox_items(child, items)
 
 
 class ListWorker(UIWorker):
@@ -225,6 +250,23 @@ class ListWorker(UIWorker):
         await self.respond_to_job()
         await params.result_callback(None)
 
+    def list_summary(self) -> str:
+        """Summarize the current list from the live ``<ui_state>`` snapshot.
+
+        Reads the same snapshot the worker acts on, so it reflects
+        everything on screen — including items the user checked off (or
+        added) by hand. The voice layer's ``check_list`` tool calls this
+        to answer list questions from ground truth, not conversation memory.
+        """
+        items: list[tuple[str, bool]] = []
+        _collect_checkbox_items((self._latest_snapshot or {}).get("root"), items)
+        if not items:
+            return "The shopping list is empty."
+        entries = [
+            f"{text} ({'checked off' if checked else 'still needed'})" for text, checked in items
+        ]
+        return "Current list: " + "; ".join(entries) + "."
+
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     logger.info("Starting shopping-list bot")
@@ -243,7 +285,26 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         settings=OpenAILLMService.Settings(system_instruction=VOICE_PROMPT),
     )
 
-    context = LLMContext()
+    # The UI worker owns the list; create it up front so the voice layer's
+    # read-only ``check_list`` tool can look at its live snapshot. It's added
+    # to the runner at the end alongside the main worker.
+    list_worker = ListWorker()
+
+    async def check_list(params: FunctionCallParams):
+        """Look up what's currently on the shopping list and what's checked off.
+
+        Call this whenever the user asks what's on their list or what's
+        still needed. The list reflects items the user may have checked
+        off (or added) on screen themselves, so don't answer about its
+        contents from memory.
+        """
+        summary = list_worker.list_summary()
+        logger.info(f"check_list -> {summary!r}")
+        await params.result_callback(summary)
+
+    llm.register_direct_function(check_list, cancel_on_interruption=True, timeout_secs=10)
+
+    context = LLMContext(tools=ToolsSchema(standard_tools=[check_list]))
     aggregators = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
@@ -273,8 +334,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     # Every user turn drives the UI: forward the transcript to the UIWorker
     # as a respond job (a bus message). Fire it from the turn-stopped event
     # so the voice LLM (which runs from the same turn) and the UIWorker act
-    # in parallel — neither calls the other as a tool. This handler runs in
-    # its own task, so awaiting the job here does not block the voice path.
+    # in parallel — list *changes* never go through a tool call (the voice
+    # LLM only uses a tool to *read* the list, via check_list). This handler
+    # runs in its own task, so awaiting the job here does not block the voice path.
     @user_aggregator.event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(aggregator, strategy, message):
         transcript = (message.content or "").strip()
@@ -309,7 +371,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         logger.info("Client disconnected")
         await runner.cancel()
 
-    await runner.add_workers(ListWorker(), worker)
+    await runner.add_workers(list_worker, worker)
 
     await runner.run()
 
