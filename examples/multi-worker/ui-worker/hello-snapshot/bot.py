@@ -26,7 +26,7 @@ auto-injects the latest ``<ui_state>`` block into its LLM context. The
 UI worker's LLM picks the ``answer`` tool with a spoken reply grounded
 in what's on screen.
 
-The RTVI⇄bus UI bridge is built into ``PipelineWorker`` (active because
+The RTVI⇄bus UI wiring is built into ``PipelineWorker`` (active because
 ``enable_rtvi=True``), so inbound ``ui-snapshot`` messages from the
 client are broadcast on the bus and the ``UIWorker`` stores them — no
 decorator or manual wiring needed.

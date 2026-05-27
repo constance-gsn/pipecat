@@ -30,9 +30,8 @@ Architecture::
 
     Main worker (PipelineWorker, owns transport + RTVI):
       transport.in → STT → user_agg → LLM → TTS → transport.out → assistant_agg
-        └── answer_about_screen(query) tool   (voice LLM greets on connect,
-              └── params.pipeline_worker.job(   then forwards each answer here)
-                    "ui", name="respond", payload={query})
+        └── answer_about_screen(query) tool
+              └── params.pipeline_worker.job("ui", name="respond", payload={query})
 
     FormWorker (ReplyToolMixin + UIWorker):
       └── inherited: reply(answer, scroll_to, fills, click) — guides the flow

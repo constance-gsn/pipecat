@@ -29,10 +29,10 @@ Architecture::
               └── params.pipeline_worker.job("ui", name="respond", payload={query})
 
     ReviewWorker (ReplyToolMixin + UIWorker, keep_history=True):
-      ├── inherited reply (scroll_to, highlight, select_text, fills, click)
+      ├── inherited: reply(answer, scroll_to, highlight, select_text, fills, click)
       ├── @tool start_review(answer, paragraph_ref, paragraph_text)
       │     └── start_user_job_group("clarity", "tone", ...)
-      ├── @ui_event("note_click") → select_text(ref)
+      ├── @ui_event("note_click") → scroll_to + select_text(ref)
       └── on_job_response → emit add_note for each reviewer that completes
 
     Two peer workers (BaseWorker each):
@@ -400,7 +400,7 @@ class ReviewWorker(ReplyToolMixin, UIWorker):
         ref = (message.payload or {}).get("ref")
         if not isinstance(ref, str) or not ref:
             return
-        logger.info(f"{self}: note_click → select_text({ref!r})")
+        logger.info(f"{self}: note_click → scroll_to + select_text({ref!r})")
         await self.scroll_to(ref)
         await self.select_text(ref)
 

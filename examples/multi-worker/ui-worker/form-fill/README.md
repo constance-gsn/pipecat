@@ -11,8 +11,8 @@ captured before moving on. A user who can't see the screen never has to.
 
 - **A proactive, guided flow.** The voice agent greets on connect and
   asks for the user's name; from there it hands each answer to the UI
-  worker, which writes it into the form with `set_input_value`, reads
-  back what it heard, and asks for the next piece — section by section.
+  worker, which writes it into the form with `fills`, reads back what it
+  heard, and asks for the next piece — section by section.
 - **Driven by `<ui_state>`, not hidden state.** `FormWorker` runs
   stateless (`keep_history=False`): each turn it sees which fields are
   already filled and steers toward the next empty one. Progress *is* the

@@ -408,6 +408,9 @@ class UIWorker(LLMContextWorker):
         Set when a respond turn starts and cleared when the job
         completes. Lets ``@tool`` methods inspect the in-flight job
         without threading the message through every call.
+
+        Returns:
+            The in-flight ``BusJobRequestMessage``, or ``None`` when idle.
         """
         return self._current_job
 
@@ -823,8 +826,11 @@ class UIWorker(LLMContextWorker):
         inside ``<ui_state>`` so the LLM can resolve deictic references
         ("this paragraph", "what I selected") against on-page content.
 
-        Override to customize the rendered form. Returns an empty
-        string if no snapshot has been received yet.
+        Override to customize the rendered form.
+
+        Returns:
+            The ``<ui_state>`` block, or an empty string if no snapshot
+            has been received yet.
         """
         if not self._latest_snapshot:
             return ""

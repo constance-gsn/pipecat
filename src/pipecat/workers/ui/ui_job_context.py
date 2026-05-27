@@ -100,12 +100,21 @@ class UserJobGroupContext(JobGroupContext):
 
     @property
     def label(self) -> str | None:
-        """The group's human-readable label, if any."""
+        """The group's human-readable label.
+
+        Returns:
+            The label surfaced to the client, or ``None`` if unset.
+        """
         return self._label
 
     @property
     def cancellable(self) -> bool:
-        """Whether the client may request cancellation."""
+        """Whether the client may request cancellation.
+
+        Returns:
+            ``True`` if the client may cancel this group via the reserved
+            ``__cancel_job_group`` event.
+        """
         return self._cancellable
 
     async def __aenter__(self) -> UserJobGroupContext:

@@ -1,7 +1,7 @@
 /**
  * Shopping list — vanilla JS client.
  *
- * The bridge-free "every input acts, may speak" pattern:
+ * The "every input acts, may speak" pattern:
  *
  * - A standard voice pipeline runs on the bot. Its LLM converses (you
  *   hear it), and its user aggregator forwards each transcript to a

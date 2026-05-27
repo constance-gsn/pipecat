@@ -14,7 +14,7 @@ in whatever's currently on screen.
   (`UIWorker`) via the `answer_about_screen` tool
   (`params.pipeline_worker.job("hello", name="respond", ...)`) and speaks
   the result.
-- The native RTVI⇄bus UI bridge built into `PipelineWorker`: with
+- The native RTVI⇄bus UI wiring built into `PipelineWorker`: with
   `enable_rtvi=True` (the default), inbound `ui-snapshot` messages are
   broadcast on the bus and the `UIWorker` stores them — no decorator or
   manual wiring.

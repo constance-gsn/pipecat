@@ -8,9 +8,9 @@ flashes it.
 ## What it shows
 
 - The `scroll_to` and `highlight` UI commands round-tripping
-  end-to-end: the `UIWorker` emits them, the native bridge in
-  `PipelineWorker` translates them to RTVI frames, and the client
-  handler resolves the snapshot ref and acts on the live DOM.
+  end-to-end: the `UIWorker` emits them, `PipelineWorker` translates
+  them to RTVI frames, and the client handler resolves the snapshot ref
+  and acts on the live DOM.
 - `ReplyToolMixin`'s visual fields — `reply(answer, scroll_to=...,
   highlight=[...])`. One tool call per turn; `answer` is required so
   the model can't forget the spoken reply.
